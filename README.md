@@ -205,3 +205,8 @@ Only two files in `src/` are modified. No `Makefile` changes or new source files
      - For tasks 121, 122, 125 and 320, Elk **stops if `scissor` ≠ 0**, because the snapshot already contains the scissor correction.
      - For task 120, it prints a warning: a snapshot analysis should use `PMAT_INST` instead.
    - If `AFIELDT.OUT` is absent, these tasks behave exactly as in unmodified Elk v11.2.3.
+
+---
+
+## Acknowledgments
+Developed with assistance from Claude (Anthropic) and Gemini (Google) for drafting and refactoring. All changes were reviewed and tested by the maintainer.
