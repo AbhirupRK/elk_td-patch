@@ -15,12 +15,12 @@ The real-time propagation itself is unchanged. Note, however, that snapshots are
 
 During real-time TDDFT (`task = 460`), Elk builds and diagonalizes the instantaneous Hamiltonian $H(t)$ in the ground-state second-variational basis at every time step, inside `src/timestep.f90`. At the time steps where `ttswrite = .true.`, this version writes a synchronized snapshot of the instantaneous eigenbasis at $t = \texttt{times(itimes)}$. The snapshot is taken before the step that propagates the system to $t + \Delta t$, so the potential, the A-field and the time-dependent orbitals all refer to the same time.
 
-| Output file                  | Quantity                                        | Description                                                                                                                                                                                                                                                                                                                                                  |
-| :--------------------------- | :---------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EVALSV_INST_TSxxxxxxxx.OUT` | $\tilde{\varepsilon}_{i\mathbf{k}}(t)$          | Eigenvalues of the full minimal-coupling Hamiltonian, $H(t) + \tfrac{1}{2}\lvert\mathbf{A}(t)/c\rvert^2$. Elk's `genhmlt` omits this constant term; the mod adds it so the energies share the zero of `EFERMI.OUT` (see [During vs. after the laser pulse](#during-vs-after-the-laser-pulse)). All states in a degenerate group get the group's mean energy. |
-| `EVECSV_INST_TSxxxxxxxx.OUT` | $\lvert\tilde{\varphi}_{i\mathbf{k}}(t)\rangle$ | Instantaneous eigenstates, expanded in the $t = 0$ first-variational basis.                                                                                                                                                                                                                                                                                  |
-| `OCCSV_INST_TSxxxxxxxx.OUT`  | $\tilde{F}_{i\mathbf{k}}(t)$                    | Non-equilibrium occupations projected onto the instantaneous eigenstates (see below).                                                                                                                                                                                                                                                                        |
-| `PMAT_INST_TSxxxxxxxx.OUT`   | $\tilde{\boldsymbol{\pi}}_{mn\mathbf{k}}(t)$    | Velocity (kinetic-momentum) matrix elements in the instantaneous eigenbasis: $\tilde{\boldsymbol{\pi}} = \tilde{U}^\dagger\,\mathbf{p}\,\tilde{U} - \tfrac{1}{c}\mathbf{A}(t)\,\mathbb{1}$, where $\mathbf{p}$ is Elk's ground-state momentum matrix (scissor-corrected if `scissor` ≠ 0).                                                                   |
+| Output file | Quantity | Description |
+| :--- | :--- | :--- |
+| `EVALSV_INST_TSxxxxxxxx.OUT` | $\tilde{\varepsilon}_{i\mathbf{k}}(t)$ | Eigenvalues of the full minimal-coupling Hamiltonian, $H(t) + \tfrac{1}{2}\lvert\mathbf{A}(t)/c\rvert^2$. Elk's `genhmlt` omits this constant term; the mod adds it so the energies share the zero of `EFERMI.OUT` (see [During vs. after the laser pulse](#during-vs-after-the-laser-pulse)). All states in a degenerate group get the group's mean energy. |
+| `EVECSV_INST_TSxxxxxxxx.OUT` | $\lvert\tilde{\varphi}_{i\mathbf{k}}(t)\rangle$ | Instantaneous eigenstates, expanded in the $t = 0$ first-variational basis. |
+| `OCCSV_INST_TSxxxxxxxx.OUT` | $\tilde{F}_{i\mathbf{k}}(t)$ | Non-equilibrium occupations projected onto the instantaneous eigenstates (see below). |
+| `PMAT_INST_TSxxxxxxxx.OUT` | $\tilde{\boldsymbol{\pi}}_{mn\mathbf{k}}(t)$ | Velocity (kinetic-momentum) matrix elements in the instantaneous eigenbasis: $\tilde{\boldsymbol{\pi}} = \tilde{U}^\dagger\,\mathbf{p}\,\tilde{U} - \tfrac{1}{c}\mathbf{A}(t)\,\mathbf{1}$, where $\mathbf{p}$ is Elk's ground-state momentum matrix (scissor-corrected if `scissor` $\neq 0$). |
 
 Here `xxxxxxxx` is the 8-digit zero-padded time-step index `itimes`.
 
@@ -28,12 +28,14 @@ Here `xxxxxxxx` is the 8-digit zero-padded time-step index `itimes`.
 
 The projected density matrix in the instantaneous eigenbasis is
 
-$$\tilde{\rho}_{il}(t) = \sum_j f_{j\mathbf{k}}\,\langle\tilde{\varphi}_{i\mathbf{k}}(t)\vert\phi_{j\mathbf{k}}(t)\rangle\langle\phi_{j\mathbf{k}}(t)\vert\tilde{\varphi}_{l\mathbf{k}}(t)\rangle ,$$
+$$
+\tilde{\rho}_{il}(t) = \sum_j f_{j\mathbf{k}}\,\langle\tilde{\varphi}_{i\mathbf{k}}(t)\vert\phi_{j\mathbf{k}}(t)\rangle\langle\phi_{j\mathbf{k}}(t)\vert\tilde{\varphi}_{l\mathbf{k}}(t)\rangle ,
+$$
 
 where $\phi_{j\mathbf{k}}(t)$ are the time-dependent Kohn–Sham orbitals and $f_{j\mathbf{k}}$ are their (fixed) ground-state occupations.
 
 - **Non-degenerate states:** $\tilde{F}_{i\mathbf{k}} = \tilde{\rho}_{ii}$.
-- **(Near-)degenerate groups** (eigenvalues within `epsdeg` = $10^{-5}$ Ha of each other): the eigensolver's basis inside the group is arbitrary, so the diagonal of $\tilde{\rho}$ would be arbitrary too. The mod therefore diagonalizes $\tilde{\rho}$ within each group and rotates the eigenvectors of that group to match. The eigenvalues of that block become the occupations. All four snapshot files use this rotated basis.
+- **(Near-)degenerate groups** (eigenvalues within `epsdeg` $= 10^{-5}$ Ha of each other): the eigensolver's basis inside the group is arbitrary, so the diagonal of $\tilde{\rho}$ would be arbitrary too. The mod therefore diagonalizes $\tilde{\rho}$ within each group and rotates the eigenvectors of that group to match. The eigenvalues of that block become the occupations. All four snapshot files use this rotated basis.
   - Every state in a group is given the group's **mean energy**. Elk builds the potential matrix in `genhmlt` from single-precision wavefunctions, so a symmetry or Kramers degeneracy comes out split by numerical noise ($\sim 10^{-7}$ Ha or more). Once the occupations within a group differ, Task 121's interband term $(\tilde{F}_i - \tilde{F}_j)/e_{ji}$ would turn that noise into a huge spurious response. With equal energies, $e_{ji} = 0$ and Elk skips the pair (`abs(eji) > 1.d-8`), just as it does for degenerate pairs in equilibrium.
   - In collinear spin-polarized runs, groups never mix the spin-up and spin-down blocks.
   - This matters most for Kramers pairs with spin–orbit coupling.
@@ -62,7 +64,6 @@ make
 To revert the mod: `patch -p0 -R < TD_Instant-EB.patch`.
 
 ---
-
 
 ## How to Use
 
@@ -167,7 +168,7 @@ While $\mathbf{A}(t) \neq 0$, the snapshot describes field-dressed (Houston) eig
 The plasma frequency uses the diagonal elements of $\tilde{\boldsymbol{\pi}}$, which are correct during the pulse. However, Elk's `dielectric.f90` still weights them with the smearing function around the **equilibrium** `efermi`, and `swidth` sets both the smearing width and the Drude damping. For strongly non-thermal snapshots, set `intraband = .false.` and use only the interband response.
 
 ### Scissor correction
-If you use `scissor` ≠ 0 in Task 460, the snapshot eigenvalues and velocities already contain it. The analysis run must have `scissor = 0`; the modified `init0` enforces this.
+If you use `scissor` $\neq 0$ in Task 460, the snapshot eigenvalues and velocities already contain it. The analysis run must have `scissor = 0`; the modified `init0` enforces this.
 
 ### Spin-dependent A-field (`tafspt`)
 The spin-dependent part of the coupling is **not** included in $\tilde{\boldsymbol{\pi}}$ or in the energy shift.
@@ -182,7 +183,7 @@ The snapshot at index `itimes` is taken before propagation, at exactly `times(it
 `epsdeg = 1.d-5` Ha is a parameter in `writetsinst`. It must be larger than the single-precision noise in `genhmlt`, which grows with the size of the potential matrix elements, and much smaller than `swidth`. Energies shift by at most `epsdeg`/2 when a group is set to its mean.
 
 ### Near-crossings with unequal occupations
-Two physically distinct states with `epsdeg` $< \lvert e_{ji}\rvert \ll$ `swidth` and $\tilde{F}_i \neq \tilde{F}_j$ still give a large $(\tilde{F}_i - \tilde{F}_j)/e_{ji}$ term in Task 121. That comes from Elk's interband formula itself, not from the snapshot. If you see spikes at low $\omega$, check for such pairs. If they turn out to be noise-split degeneracies, increase `epsdeg`.
+Two physically distinct states with $\texttt{epsdeg} < \lvert e_{ji}\rvert \ll \texttt{swidth}$ and $\tilde{F}_i \neq \tilde{F}_j$ still give a large $(\tilde{F}_i - \tilde{F}_j)/e_{ji}$ term in Task 121. That comes from Elk's interband formula itself, not from the snapshot. If you see spikes at low $\omega$, check for such pairs. If they turn out to be noise-split degeneracies, increase `epsdeg`.
 
 ### Level of theory
 This snapshot approach works at the independent-particle (RPA without local fields) level. It captures band renormalization, Pauli blocking, population inversion and excited-state interband transitions. It neglects coherences between states of different energy, as well as dynamical local-field effects. Choosing the basis that diagonalizes $\tilde{\rho}$ inside each degenerate group means no coherences are neglected *within* a group.
@@ -202,7 +203,7 @@ Only two files in `src/` are modified. No `Makefile` changes or new source files
 2. **`src/init0.f90`**
    - For tasks `120, 121, 122, 125, 320`, it checks whether `AFIELDT.OUT` is present in the run directory. If it is:
      - It calls `readafieldt`, sets `tafieldt = .true.`, zeros `afindt` and sets `tevecsv = .true.`. This makes the symmetry-reduced k-point set match the Task 460 run, and makes Elk use `EVECSV.OUT` even for spin-unpolarized runs.
-     - For tasks 121, 122, 125 and 320, Elk **stops if `scissor` ≠ 0**, because the snapshot already contains the scissor correction.
+     - For tasks 121, 122, 125 and 320, Elk **stops if `scissor` $\neq 0$**, because the snapshot already contains the scissor correction.
      - For task 120, it prints a warning: a snapshot analysis should use `PMAT_INST` instead.
    - If `AFIELDT.OUT` is absent, these tasks behave exactly as in unmodified Elk v11.2.3.
 
