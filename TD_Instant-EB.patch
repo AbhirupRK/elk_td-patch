@@ -1,0 +1,228 @@
+TD_Instant-EB.patch -- Instantaneous-eigenbasis TDDFT snapshot patch for Elk
+Tested on Elk 11.2.3. Check the patches carefully for other versions.
+Modifies src/timestep.f90 and src/init0.f90 (no new files, no Makefile changes).
+See TD_Instant-EB_README.md for the theory, workflow and caveats.
+
+How to apply (from the top-level Elk source directory, i.e. the one containing src/):
+
+    cd elk-x.x.x
+    patch -p0 -F0 --dry-run < TD_Instant-EB.patch   # check that it applies cleanly
+    patch -p0 < TD_Instant-EB.patch
+    make                                             # rebuild as usual
+
+To revert:  patch -p0 -R < TD_Instant-EB.patch
+
+--- src/init0.f90
++++ src/init0.f90
+@@ -1,4 +1,4 @@
+-
++! PATCHED (by ARK)
+ ! Copyright (C) 2002-2005 J. K. Dewhurst, S. Sharma and C. Ambrosch-Draxl.
+ ! This file is distributed under the terms of the GNU General Public License.
+ ! See the file COPYING for license details.
+@@ -28,8 +28,8 @@
+ !EOP
+ !BOC
+ implicit none
+-! local variables
+-logical hybrid_
++! local variables (MOD)
++logical hybrid_,texist
+ integer is,ia,ias,npc
+ integer idu,ist,nr,l,n,i
+ integer xcspin_
+@@ -321,7 +321,7 @@
+   tafsp=.true.
+   tevecsv=.true.
+ end if
+-! time-dependent vector potential
++! time-dependent vector potential (MOD)
+ tafieldt=.false.
+ if (any(task == [460,461,462,463,480,481,485])) then
+ ! read time-dependent A-field from file
+@@ -329,6 +329,33 @@
+   tafieldt=.true.
+ ! zero the induced A-field and its time derivative
+   afindt(:,:)=0.d0
++else if (any(task == [120,121,122,125,320])) then
++  inquire(file='AFIELDT.OUT',exist=texist)
++  if (texist) then
++    call readafieldt
++    tafieldt=.true.
++    afindt(:,:)=0.d0
++    tevecsv=.true.
++! snapshot eigenvalues and PMAT_INST already contain the scissor correction
++    if ((task /= 120).and.(abs(scissor) > 1.d-8)) then
++      write(*,*)
++      write(*,'("Error(init0): scissor /= 0 with AFIELDT.OUT present")')
++      write(*,'(" snapshot eigenvalues and momentum matrix elements already &
++       &contain the scissor")')
++      write(*,'(" correction from the TDDFT run; set scissor = 0 here")')
++      write(*,'(" (or remove AFIELDT.OUT for an ordinary ground-state &
++       &calculation)")')
++      write(*,*)
++      stop
++    end if
++    if ((task == 120).and.mp_mpi) then
++      write(*,*)
++      write(*,'("Warning(init0): task 120 with AFIELDT.OUT present")')
++      write(*,'(" for a snapshot analysis use PMAT_INST_TS*.OUT instead; task &
++       &120 gives p, not")')
++      write(*,'(" p - A/c, and no scissor correction")')
++    end if
++  end if
+ end if
+ ! write to VARIABLES.OUT
+ if (wrtvars) then
+--- src/timestep.f90
++++ src/timestep.f90
+@@ -1,4 +1,4 @@
+-
++! PATCHED (by ARK)
+ ! Copyright (C) 2014 K. Krieger, J. K. Dewhurst, S. Sharma and E. K. U. Gross.
+ ! This file is distributed under the terms of the GNU General Public License.
+ ! See the file COPYING for license details.
+@@ -99,6 +99,8 @@
+   call getevecsv(filext,ik,vkl(:,ik),evecsvt)
+ ! apply time evolution operator
+   call zgemm('C','N',nstsv,nstsv,nstsv,zone,a,nstsv,evecsvt,nstsv,zzero,c,nstsv)
++! write the instantaneous-eigenbasis snapshot at t = times(itimes) (MOD)
++  if (ttswrite) call writetsinst(ik,w,evecsv,evectv,c,pmat)
+   call zgemm('N','N',nstsv,nstsv,nstsv,zone,b,nstsv,c,nstsv,zzero,evecsvt,nstsv)
+ ! orthonormalise the eigenvectors if required
+   if (ntsorth > 0) then
+@@ -143,2 +145,134 @@
+ call mpi_barrier(mpicom,ierror)
++
++contains
++
++!-----------------------------------------------------------------------------!
++! (MOD) Writes the instantaneous-eigenbasis snapshot for k-point ik:          !
++!   EVALSV_INST_TSxxxxxxxx.OUT : eigenvalues of the full minimal-coupling     !
++!                                Hamiltonian, i.e. w + A^2/(2c^2)             !
++!   EVECSV_INST_TSxxxxxxxx.OUT : eigenvectors in the t = 0 FV basis           !
++!   OCCSV_INST_TSxxxxxxxx.OUT  : projected non-equilibrium occupations        !
++!   PMAT_INST_TSxxxxxxxx.OUT   : kinetic-momentum (velocity) matrix elements  !
++!                                p + (-1/c)A in the instantaneous basis       !
++! Within every (near-)degenerate group of eigenvalues the eigenvectors are    !
++! rotated so that the projected density matrix is diagonal in that group;     !
++! this makes the occupations independent of the arbitrary basis returned by   !
++! the eigensolver. The propagation itself is not affected.                    !
++!-----------------------------------------------------------------------------!
++subroutine writetsinst(ik,w,evecsv,evectv,c,pmat)
++implicit none
++! arguments
++integer, intent(in) :: ik
++real(8), intent(in) :: w(nstsv)
++complex(8), intent(in) :: evecsv(nstsv,nstsv),evectv(nstsv,nstsv)
++complex(8), intent(in) :: c(nstsv,nstsv),pmat(nstsv,nstsv,3)
++! local variables
++! energy window for treating eigenvalues as degenerate (Hartree); must exceed
++! the single-precision noise of genhmlt and be much smaller than swidth
++real(8), parameter :: epsdeg=1.d-5
++integer nblk,iblk,ist0,ist1,i0,i1,m,j,l,recl
++real(8) ca_,a2
++character(32) fext
++! automatic arrays
++integer ib0(2),ib1(2)
++real(8) wp(nstsv),occp(nstsv),fb(nstsv)
++! allocatable arrays
++complex(8), allocatable :: ev(:,:),rho(:,:),z(:,:),zt(:,:),pm(:,:,:)
++write(fext,'("_INST_TS",I8.8,".OUT")') itimes
++allocate(ev(nstsv,nstsv),rho(nstsv,nstsv),z(nstsv,nstsv),zt(nstsv,nstsv))
++! projected density matrix in the instantaneous eigenbasis:
++!   rho_il = sum_j f_j <phi~_i|phi_j(t)> <phi_j(t)|phi~_l>
++do j=1,nstsv
++  z(1:nstsv,j)=occsv(j,ik)*c(1:nstsv,j)
++end do
++call zgemm('N','C',nstsv,nstsv,nstsv,zone,z,nstsv,c,nstsv,zzero,rho,nstsv)
++! instantaneous eigenvectors in the ground-state second-variational basis
++ev(1:nstsv,1:nstsv)=evectv(1:nstsv,1:nstsv)
++wp(1:nstsv)=w(1:nstsv)
++! eigenvalue blocks: the collinear spin-up and spin-down blocks are never mixed
++if (spinpol.and.(.not.ncmag)) then
++  nblk=2
++  ib0(1)=1; ib1(1)=nstfv
++  ib0(2)=nstfv+1; ib1(2)=nstsv
++else
++  nblk=1
++  ib0(1)=1; ib1(1)=nstsv
++end if
++do iblk=1,nblk
++  ist0=ib0(iblk); ist1=ib1(iblk)
++  i0=ist0
++  do while (i0 <= ist1)
++! find the group of eigenvalues degenerate with w(i0) (w is sorted per block)
++    i1=i0
++    do while (i1 < ist1)
++      if (abs(w(i1+1)-w(i0)) > epsdeg) exit
++      i1=i1+1
++    end do
++    m=i1-i0+1
++    if (m == 1) then
++      occp(i0)=dble(rho(i0,i0))
++    else
++! diagonalise the projected density matrix within the group
++      z(1:m,1:m)=rho(i0:i1,i0:i1)
++      call zheevdi(m,nstsv,z,fb)
++      occp(i0:i1)=fb(1:m)
++! rotate the eigenvectors within the group
++      zt(1:nstsv,1:m)=ev(1:nstsv,i0:i1)
++      call zgemm('N','N',nstsv,m,m,zone,zt,nstsv,z,nstsv,zzero,ev(:,i0),nstsv)
++! assign the group mean energy to every state of the group: the splitting
++! within a group is numerical noise (genhmlt uses single-precision
++! wavefunctions) and would otherwise give a spurious (F_i-F_j)/e_ji term in
++! tasks 121/125 because unequal occupations no longer cancel 1/e_ji
++      wp(i0:i1)=sum(w(i0:i1))/dble(m)
++    end if
++    i0=i1+1
++  end do
++end do
++! remove rounding noise from the occupations
++do j=1,nstsv
++  occp(j)=min(max(occp(j),0.d0),occmax)
++end do
++! coupling constant of the external A-field (-1/c)
++ca_=-1.d0/solsc
++! eigenvalues of the full minimal-coupling Hamiltonian (p + ca*A)^2/2 + V:
++! genhmlt includes only ca*A.p, so add the constant (ca*A)^2/2; with it the
++! eigenvalues at k are those of the field-free bands at k + ca*A, i.e. on the
++! same energy scale as EFERMI.OUT (omitting it would shift them down by
++! (ca*A)^2/2 relative to the Fermi energy)
++a2=ca_**2*sum(afieldt(1:3,itimes)**2)
++wp(1:nstsv)=wp(1:nstsv)+0.5d0*a2
++! 1. eigenvalues
++call putevalsv(trim(fext),ik,wp)
++! 2. occupations
++call putoccsv(trim(fext),ik,occp)
++! 3. eigenvectors in the t = 0 first-variational basis, written directly to disk
++call zgemm('N','N',nstsv,nstsv,nstsv,zone,evecsv,nstsv,ev,nstsv,zzero,z,nstsv)
++!$OMP CRITICAL(u206)
++inquire(iolength=recl) vkl(1:3,ik),nstsv,z
++open(206,file=trim(scrpath)//'EVECSV'//trim(fext),form='UNFORMATTED', &
++ access='DIRECT',recl=recl)
++write(206,rec=ik) vkl(1:3,ik),nstsv,z
++close(206)
++!$OMP END CRITICAL(u206)
++! 4. velocity matrix elements: pmat from getpmat is already scissor-corrected
++!    if scissor /= 0; the A-field adds ca*A to the diagonal (kinetic momentum)
++allocate(pm(nstsv,nstsv,3))
++do l=1,3
++  call zgemm('N','N',nstsv,nstsv,nstsv,zone,pmat(:,:,l),nstsv,ev,nstsv,zzero, &
++   z,nstsv)
++  call zgemm('C','N',nstsv,nstsv,nstsv,zone,ev,nstsv,z,nstsv,zzero,pm(:,:,l), &
++   nstsv)
++  do j=1,nstsv
++    pm(j,j,l)=pm(j,j,l)+ca_*afieldt(l,itimes)
++  end do
++end do
++!$OMP CRITICAL(u230)
++inquire(iolength=recl) vkl(1:3,ik),nstsv,pm
++open(230,file='PMAT'//trim(fext),form='UNFORMATTED',access='DIRECT',recl=recl)
++write(230,rec=ik) vkl(1:3,ik),nstsv,pm
++close(230)
++!$OMP END CRITICAL(u230)
++deallocate(ev,rho,z,zt,pm)
++end subroutine
++
+ end subroutine
